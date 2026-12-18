@@ -8,6 +8,7 @@
 #include "securite.h"
 #include "temperature.h"
 #include "signal_sonore.h"
+#include "minuterie.h"
 
 /* A CONFIRMER : comment l'utilisateur choisit trempage / maintien (point ouvert 1) */
 static bool avec_trempage = true;
@@ -15,12 +16,20 @@ static bool avec_maintien = true;
 
 static EtatCycle   etat = ETAT_ATTENTE;
 static ModeCuisson mode = MODE_NORMAL;
-static int         s_phase = 0;             /* secondes ecoulees dans la phase */
 
-void cycle_init(void) { etat = ETAT_ATTENTE; s_phase = 0; temperature_couper(); }
+void cycle_init(void) { etat = ETAT_ATTENTE; minuterie_demarrer(0); temperature_couper(); }
 EtatCycle cycle_etat(void) { return etat; }
 
-static void entrer(EtatCycle e) { etat = e; s_phase = 0; }
+static void entrer(EtatCycle e)
+{
+    etat = e;
+    switch (e) {                             /* duree de la phase (minuterie) */
+    case ETAT_TREMPAGE: minuterie_demarrer(TREMPAGE_S); break;
+    case ETAT_CUISSON:  minuterie_demarrer(modes_duree_cuisson_s(mode)); break;
+    case ETAT_MAINTIEN: minuterie_demarrer(MAINTIEN_S); break;
+    default:            minuterie_demarrer(0); break;
+    }
+}
 
 static void arreter(EtatCycle fin)
 {
@@ -53,15 +62,15 @@ int cycle_minutes_restantes(void)
     int s = 0;
     switch (etat) {
     case ETAT_TREMPAGE:
-        s = TREMPAGE_S - s_phase + modes_duree_cuisson_s(mode)
+        s = minuterie_restante_s() + modes_duree_cuisson_s(mode)
             + (avec_maintien ? MAINTIEN_S : 0); break;
     case ETAT_CUISSON:
-        s = modes_duree_cuisson_s(mode) - s_phase
+        s = minuterie_restante_s()
             + (avec_maintien ? MAINTIEN_S : 0); break;
-    case ETAT_MAINTIEN: s = MAINTIEN_S - s_phase; break;
+    case ETAT_MAINTIEN: s = minuterie_restante_s(); break;
     default: s = 0;
     }
-    return (s + 59) / 60;                    /* en minutes (EF-07) */
+    return minuterie_en_minutes(s);          /* en minutes (EF-07) */
 }
 
 void cycle_tick(void)
@@ -77,21 +86,21 @@ void cycle_tick(void)
         return;
     }
 
-    s_phase++;
+    minuterie_tick();
     switch (etat) {
     case ETAT_TREMPAGE:                       /* trempage a temperature basse */
-        if (s_phase >= TREMPAGE_S) entrer(ETAT_CUISSON);   /* EF-12 */
+        if (minuterie_terminee()) entrer(ETAT_CUISSON);   /* EF-12 */
         break;
     case ETAT_CUISSON:
-        temperature_reguler(t, modes_temperature_reference(mode, s_phase));
-        if (s_phase >= modes_duree_cuisson_s(mode)) {
+        temperature_reguler(t, modes_temperature_reference(mode, minuterie_ecoulee_s()));
+        if (minuterie_terminee()) {
             if (avec_maintien) entrer(ETAT_MAINTIEN);       /* EF-15 */
             else arreter(ETAT_FIN);
         }
         break;
     case ETAT_MAINTIEN:
         temperature_reguler(t, MAINTIEN_REF_C);              /* EF-06 */
-        if (s_phase >= MAINTIEN_S) arreter(ETAT_FIN);
+        if (minuterie_terminee()) arreter(ETAT_FIN);
         break;
     default: break;
     }
